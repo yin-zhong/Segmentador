@@ -1,9 +1,20 @@
 // src/lib/api.ts
 import { fetchJson } from "@/lib/http"
-import type { ClienteApi } from "@/lib/models"
 
 /* ======================================================
-   TIPOS
+   TIPOS REALES — CLIENTES API
+====================================================== */
+
+export interface ClienteApi {
+  sap_id: string | number | null
+  rut_company: string | null
+  razon_social: string | null
+  email: string | null
+  created_at: string | null
+}
+
+/* ======================================================
+   TIPOS REALES — GRID DETALLE
 ====================================================== */
 
 export type OrdenDetalle = {
@@ -24,7 +35,7 @@ type MagentoList<T> = {
 }
 
 /* ======================================================
-   SEARCHCRITERIA HELPERS
+   CONSTRUCTOR SEARCHCRITERIA MAGENTO
 ====================================================== */
 
 function buildSearchCriteriaQS(params: {
@@ -37,26 +48,35 @@ function buildSearchCriteriaQS(params: {
 
   const qs: string[] = [
     `searchCriteria[currentPage]=${cp}`,
-    `searchCriteria[pageSize]=${ps}`,
+    `searchCriteria[pageSize]=${ps}`
   ]
 
   if (params.filters?.length) {
     params.filters.forEach((f, idx) => {
-      const cond = f.condition ?? "eq"
       qs.push(
-        `searchCriteria[filter_groups][0][filters][${idx}][field]=${encodeURIComponent(f.field)}`
+        `searchCriteria[filter_groups][0][filters][${idx}][field]=${encodeURIComponent(
+          f.field
+        )}`
       )
       qs.push(
-        `searchCriteria[filter_groups][0][filters][${idx}][value]=${encodeURIComponent(String(f.value))}`
+        `searchCriteria[filter_groups][0][filters][${idx}][value]=${encodeURIComponent(
+          String(f.value)
+        )}`
       )
       qs.push(
-        `searchCriteria[filter_groups][0][filters][${idx}][condition_type]=${encodeURIComponent(cond)}`
+        `searchCriteria[filter_groups][0][filters][${idx}][condition_type]=${encodeURIComponent(
+          f.condition ?? "eq"
+        )}`
       )
     })
   }
 
   return qs.join("&")
 }
+
+/* ======================================================
+   FETCH UNA PÁGINA
+====================================================== */
 
 async function fetchMagentoPage<T>(
   urlBase: string,
@@ -68,15 +88,20 @@ async function fetchMagentoPage<T>(
   }
 ) {
   const qs = buildSearchCriteriaQS({
-    currentPage: opts.currentPage ?? 1,
-    pageSize: opts.pageSize ?? 200,
-    filters: opts.filters,
+    currentPage: opts.currentPage,
+    pageSize: opts.pageSize,
+    filters: opts.filters
   })
+
   const url = `${urlBase}?${qs}`
   return fetchJson<MagentoList<T>>(url, { signal: opts.signal })
 }
 
-async function fetchAllPages<T>(
+/* ======================================================
+   FETCH SCROLL (TODAS LAS PÁGINAS)
+====================================================== */
+
+export async function fetchAllPages<T>(
   urlBase: string,
   pageSize = 200,
   maxPages = 500,
@@ -92,7 +117,7 @@ async function fetchAllPages<T>(
       currentPage: page,
       pageSize,
       signal,
-      filters,
+      filters
     })
 
     const items = res.items ?? []
@@ -101,51 +126,24 @@ async function fetchAllPages<T>(
     out.push(...items)
 
     if (items.length < pageSize) break
-    page += 1
+    page++
   }
 
   return out
 }
 
 /* ======================================================
-   CLIENTES (ACCESS SEARCH)
+   ENDPOINT BASES
 ====================================================== */
 
 const CLIENTES_BASE = "/magento/rest/V1/martech-ariztiacustomers/access/search"
 
-// Todos los clientes
-export async function apiFetchClientesAll(
-  signal?: AbortSignal
-): Promise<ClienteApi[]> {
-  return fetchAllPages<ClienteApi>(CLIENTES_BASE, 200, 500, signal)
-}
-
-// Incremental de clientes desde created_at >= fromISO
-export async function apiFetchClientesByCreatedSince(
-  isoYYYYMMDD: string,
-  signal?: AbortSignal
-): Promise<ClienteApi[]> {
-  return fetchAllPages<ClienteApi>(
-    CLIENTES_BASE,
-    200,
-    500,
-    signal,
-    [
-      {
-        field: "created_at",
-        value: `${isoYYYYMMDD} 00:00:00`,
-        condition: "gteq",
-      },
-    ]
-  )
-}
+const DETALLE_BASE =
+  "/magento/rest/default/V1/martech-ariztiacustomers/orders/search"
 
 /* ======================================================
-   DETALLE DE ÓRDENES (GRID)
+   NORMALIZADORES
 ====================================================== */
-
-const DETALLE_BASE =
-  "/rest/default/V1/martech-ariztiacustomers/orders/search?searchCriteria[currentPage]=1&searchCriteria[pageSize]=1"
 
 function mapOrdenDetalle(raw: any): OrdenDetalle {
   return {
@@ -157,11 +155,44 @@ function mapOrdenDetalle(raw: any): OrdenDetalle {
     razon_social: raw.razon_social ?? null,
     rut_company: raw.rut_company ?? null,
     sku: String(raw.sku ?? ""),
-    venta_neta: Number(raw.venta_neta ?? 0),
+    venta_neta: Number(raw.venta_neta ?? 0)
   }
 }
 
-// Todas las filas del grid
+/* ======================================================
+   API — CLIENTES
+====================================================== */
+
+export async function apiFetchClientesAll(
+  signal?: AbortSignal
+): Promise<ClienteApi[]> {
+  return fetchAllPages<ClienteApi>(CLIENTES_BASE, 200, 500, signal)
+}
+
+export async function apiFetchClientesByCreatedSince(
+  desdeISO: string,
+  signal?: AbortSignal
+): Promise<ClienteApi[]> {
+  return fetchAllPages<ClienteApi>(
+    CLIENTES_BASE,
+    200,
+    500,
+    signal,
+    [
+      {
+        field: "created_at",
+        value: `${desdeISO} 00:00:00`,
+        condition: "gteq"
+      }
+    ]
+  )
+}
+
+/* ======================================================
+   API — DETALLE DE ÓRDENES
+====================================================== */
+
+// FULL
 export async function apiFetchDetalleOrdenesAll(
   signal?: AbortSignal
 ): Promise<OrdenDetalle[]> {
@@ -170,7 +201,7 @@ export async function apiFetchDetalleOrdenesAll(
   return rows.map(mapOrdenDetalle)
 }
 
-// Incremental por fecha_compra >= desdeISO (hasta hoy lo manejamos afuera)
+// INCREMENTAL
 export async function apiFetchDetalleOrdenesSince(
   desdeISO: string,
   signal?: AbortSignal
@@ -181,31 +212,25 @@ export async function apiFetchDetalleOrdenesSince(
     500,
     signal,
     [
-      { field: "fecha_compra", value: `${desdeISO}`, condition: "gteq" },
+      {
+        field: "fecha_compra",
+        value: `${desdeISO} 00:00:00`,
+        condition: "gteq"
+      }
     ]
   )
-
-  console.log(`[api] Incremental grid desde ${desdeISO}: ${rows.length}`)
+  console.log(`[api] Grid detalle (incremental) recibido: ${rows.length}`)
   return rows.map(mapOrdenDetalle)
 }
 
 /* ======================================================
-   ALIAS FRIENDLY
+   EXPORTS FRIENDLY
 ====================================================== */
 
-export async function getClientes(signal?: AbortSignal) {
-  return apiFetchClientesAll(signal)
-}
+export const getClientes = apiFetchClientesAll
+export const getClientesDesde = apiFetchClientesByCreatedSince
 
-export async function getOrdenesDetalle(signal?: AbortSignal) {
-  return apiFetchDetalleOrdenesAll(signal)
-}
+export const getOrdenesDetalle = apiFetchDetalleOrdenesAll
+export const getOrdenesDetalleDesde = apiFetchDetalleOrdenesSince
 
-export async function getOrdenesDetalleDesde(
-  desdeISO: string,
-  signal?: AbortSignal
-) {
-  return apiFetchDetalleOrdenesSince(desdeISO, signal)
-}
-
-export { buildSearchCriteriaQS, fetchAllPages }
+export { buildSearchCriteriaQS }
