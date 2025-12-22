@@ -1,11 +1,13 @@
 // src/lib/http.ts
+
 /**
- * Cliente HTTP genérico para consumir los endpoints Magento del ETL.
+ * Cliente HTTP genérico del proyecto.
  * 
- * - Usa el proxy `/magento` definido en vite.config.ts para evitar CORS.
- * - Incluye automáticamente el header Authorization con el Bearer del entorno.
- * - Muestra errores claros si faltan variables de entorno o hay fallos de red.
- * - Devuelve los datos ya parseados como JSON.
+ * - Usa el proxy `/magento` en vite.config.ts
+ * - Agrega automáticamente el Bearer Token
+ * - Maneja errores y respuestas no JSON
+ * - Devuelve datos parseados (o lanza error claro)
+ * - Es utilizado por api.ts como capa delgada de transporte
  */
 
 export type FetchOptions = {
@@ -15,80 +17,74 @@ export type FetchOptions = {
   signal?: AbortSignal
 }
 
-/**
- * Obtiene el token Bearer del entorno.
- */
+/* ============================================================================
+   AUTH HEADER — obtiene el Bearer desde variables de entorno Vite
+============================================================================ */
+
 function getAuthHeader(): string | undefined {
-  const token = (import.meta.env.P_BEARER_TOKEN || '').trim()
+  const token = (import.meta.env.P_BEARER_TOKEN || "").trim()
   return token ? `Bearer ${token}` : undefined
 }
 
-/**
- * Envuelve fetch para manejar errores y asegurar configuración estándar.
- * 
- * @param pathOrUrl Ruta del endpoint (por ejemplo `/magento/rest/V1/orders`)
- * @param opts Opciones opcionales de fetch
- */
+/* ============================================================================
+   fetchJson — cliente HTTP estándar para Magento/REST
+============================================================================ */
+
 export async function fetchJson<T>(
   pathOrUrl: string,
   opts: FetchOptions = {}
 ): Promise<T> {
   const isAbsolute = /^https?:\/\//i.test(pathOrUrl)
-  const url = isAbsolute ? pathOrUrl : pathOrUrl // proxy maneja /magento/...
+  const url = isAbsolute ? pathOrUrl : pathOrUrl
 
   const headers: Record<string, string> = {
-    'Accept': 'application/json',
-    'Content-Type': 'application/json',
+    Accept: "*/*",
     ...(opts.headers || {}),
   }
 
+  // Agregar token si existe
   const auth = getAuthHeader()
-  if (auth) headers['Authorization'] = auth
+  if (auth) headers["Authorization"] = auth
+
+  // Content-Type solo si hay body
+  if (opts.body) {
+    headers["Content-Type"] = "application/json"
+  }
 
   try {
     const res = await fetch(url, {
-      method: opts.method ?? 'GET',
+      method: opts.method ?? "GET",
       headers,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
       signal: opts.signal,
     })
 
-    // Detecta errores HTTP
     if (!res.ok) {
-      const text = await res.text().catch(() => '')
-      throw new Error(`HTTP ${res.status} ${res.statusText} — ${url}\n${text}`)
+      const text = await res.text().catch(() => "")
+      console.error(`[api] ERROR HTTP ${res.status} → ${url}`)
+      console.error(text)
+      throw new Error(`HTTP ${res.status} ${res.statusText}`)
     }
 
-    // Magento responde JSON en la mayoría de los casos
-    const data = (await res.json()) as T
-    return data
-  } catch (err: any) {
-    if (err.name === 'AbortError') {
-      throw new Error('La solicitud fue cancelada por el usuario.')
-    }
+    const rawText = await res.text()
 
-    // Cuando fetch lanza un TypeError, normalmente es CORS o red
-    if (err instanceof TypeError && err.message.includes('Failed to fetch')) {
-      console.error('Error de conexión o CORS:', err)
-      throw new Error(
-        `No se pudo conectar con el backend (${url}).\n` +
-        `Verifica que:\n` +
-        `  - El servidor Magento (${import.meta.env.P_API_URL || 'no definido'}) está accesible.\n` +
-        `  - Estás usando el proxy /magento en vite.config.ts.\n` +
-        `  - Reiniciaste "npm run dev" tras editar el .env.`
-      )
+    try {
+      return JSON.parse(rawText) as T
+    } catch {
+      console.error("[api] ERROR: respuesta no es JSON válido")
+      console.error(rawText)
+      throw new Error("Respuesta no es JSON válido")
     }
-
-    console.error('fetchJson error:', err)
+  } catch (err) {
+    console.error("[api] ERROR DE RED:", err)
     throw err
   }
 }
 
-/**
- * Variante para solicitudes grandes (streaming / POST).
- * 
- * Útil cuando el endpoint devuelve grandes cantidades de datos.
- */
+/* ============================================================================
+   fetchText — para respuestas grandes o streaming
+============================================================================ */
+
 export async function fetchText(
   pathOrUrl: string,
   opts: FetchOptions = {}
@@ -97,28 +93,70 @@ export async function fetchText(
   const url = isAbsolute ? pathOrUrl : pathOrUrl
 
   const headers: Record<string, string> = {
-    'Accept': 'application/json',
-    'Content-Type': 'application/json',
+    Accept: "application/json",
     ...(opts.headers || {}),
   }
 
   const auth = getAuthHeader()
-  if (auth) headers['Authorization'] = auth
+  if (auth) headers["Authorization"] = auth
+
+  if (opts.body) headers["Content-Type"] = "application/json"
 
   try {
     const res = await fetch(url, {
-      method: opts.method ?? 'GET',
+      method: opts.method ?? "GET",
       headers,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
       signal: opts.signal,
     })
+
     if (!res.ok) {
-      const text = await res.text().catch(() => '')
-      throw new Error(`HTTP ${res.status} ${res.statusText} — ${url}\n${text}`)
+      const text = await res.text().catch(() => "")
+      console.error(`[api] ERROR HTTP ${res.status} → ${url}`)
+      console.error(text)
+      throw new Error(`HTTP ${res.status} ${res.statusText}`)
     }
+
     return await res.text()
-  } catch (err: any) {
-    console.error('fetchText error:', err)
+  } catch (err) {
+    console.error("[api] ERROR DE RED (fetchText):", err)
     throw err
   }
+}
+
+/* ============================================================================
+   fetchXml — para endpoints XML específicos (poco usado)
+============================================================================ */
+
+export async function fetchXml(
+  pathOrUrl: string,
+  opts: FetchOptions = {}
+): Promise<Document> {
+  const isAbsolute = /^https?:\/\//i.test(pathOrUrl)
+  const url = isAbsolute ? pathOrUrl : pathOrUrl
+
+  const headers: Record<string, string> = {
+    Accept: "application/xml",
+    ...(opts.headers || {}),
+  }
+
+  const auth = getAuthHeader()
+  if (auth) headers["Authorization"] = auth
+
+  const res = await fetch(url, {
+    method: opts.method ?? "GET",
+    headers,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    signal: opts.signal,
+  })
+
+  if (!res.ok) {
+    const t = await res.text().catch(() => "")
+    console.error(`[api] ERROR XML HTTP ${res.status} → ${url}`)
+    console.error(t)
+    throw new Error(`HTTP ${res.status}`)
+  }
+
+  const text = await res.text()
+  return new DOMParser().parseFromString(text, "application/xml")
 }

@@ -1,302 +1,398 @@
-// src/lib/segmentadorData.ts
 // ======================================================
-// DECLARACIONES GLOBALES
+// src/lib/segmentadorData.ts — PRO con progreso y bloqueo inteligente
 // ======================================================
 
-import { loadClientesMerged } from "./localLoader"
-import { fetchNewClientes } from "./incrementalFetcher"
+import { loadClientesMerged, loadOrdenesMerged } from "./localLoader"
+
 import {
-  loadDetalleOrdenesAll,
-  loadDetalleOrdenesDesde,
-  mergeDetalleOrdenes,
-  type OrdenDetalle,
+  fetchIncrementalesClientes,
+  fetchIncrementalesClientesSoloFecha,
+  fetchIncrementalesOrdenes,
+  fetchIncrementalesOrdenesDesdeFechaYId,
+} from "./incrementalFetcher"
+
+import {
+  onOrdenesProgress,
+  type OrdenesProgressEvent, // ✅ tipo real
 } from "./detalleLoader"
 
+import { normalizeId, normalizeISO, maxIsoDate } from "./utils"
 
 import ProcesadorWorker from "../workers/procesamiento.worker.ts?worker"
 
+// ======================================================
+// TIPOS PÚBLICOS
+// ======================================================
 
-// ======================================================
-// TIPOS
-// ======================================================
 export type ClienteBase = {
   "Identificador Cliente": string
   "RUT": string
   "Nombre": string
   "Email": string
   "Fecha Creación": string
-  total_compras?: number
-  fecha_primera_compra?: string
+  total_compras: number
+  fecha_primera_compra: string | null
+  // el worker puede agregar más campos (fecha_ultima_compra, compro, etc.)
 }
 
-// OrdenBase se mantiene igual que antes (el worker espera esto)
 export type OrdenBase = {
-  "Solicitante": string         // customer_sap_id normalizado
-  "Doc. Venta": string          // sap_id u order_id (referencia de la orden)
-  "Fecha Creación": string      // fecha_compra (YYYY-MM-DD)
-  "Total Facturado": number     // venta_neta
+  "Solicitante": string        // == ID SAP Cliente
+  "Doc. Venta": string         // == Num Pedido Sap
+  "Fecha Creación": string
+  "Total Facturado": number
 }
 
-// ======================================================
-// HELPERS DE NORMALIZACIÓN
-// ======================================================
-function normalizeId(v: unknown): string {
-  if (!v) return ""
-  return String(v)
-    .trim()
-    .replace(/\./g, "")
-    .replace(/^0+/, "") // quita ceros a la izquierda
-}
+export type ClienteEnriquecido = ClienteBase
 
-function normalizeISO(s?: string | null): string {
-  return s ? String(s).substring(0, 10) : ""
-}
-
-function isoToNumber(iso: string): number {
-  return iso ? Number(iso.replace(/-/g, "")) : 0
-}
+export type { OrdenesProgressEvent } // 👈 export real del tipo
 
 // ======================================================
-// CACHES EN MEMORIA
+// CACHES
 // ======================================================
+
+let clientesBasicos: ClienteBase[] | null = null
+let clientesBasicosPromise: Promise<ClienteBase[]> | null = null
+
 let ordenesCache: OrdenBase[] | null = null
-let clientesCache: ClienteBase[] | null = null
-
 let ordenesPromise: Promise<OrdenBase[]> | null = null
-let clientesPromise: Promise<ClienteBase[]> | null = null
+
+let clientesEnriquecidos: ClienteEnriquecido[] | null = null
+let clientesEnriquecidosPromise: Promise<ClienteEnriquecido[]> | null = null
 
 // ======================================================
-// FETCH ÓRDENES (GRID DETALLE + INCREMENTAL)
+// EVENTO: clientes listos
 // ======================================================
-async function internalFetchOrdenes(): Promise<OrdenBase[]> {
-  console.time("[segmentadorData] loadDetalleOrdenesAll")
-  let detalle: OrdenDetalle[] = await loadDetalleOrdenesAll()
-  console.timeEnd("[segmentadorData] loadDetalleOrdenesAll")
 
-  if (!detalle.length) {
-    console.log("[segmentadorData] No hay detalle de órdenes en cache/API.")
-    return []
+const clientesReadySubs = new Set<() => void>()
+
+export function onClientesReady(cb: () => void) {
+  if (clientesEnriquecidos) {
+    cb()
+    return () => {}
   }
+  clientesReadySubs.add(cb)
+  return () => clientesReadySubs.delete(cb)
+}
 
-  // 1) Calcular fecha máxima de compra en el grid actual
-  let maxFechaNum = 0
-  for (const r of detalle) {
-    const iso = normalizeISO(r.fecha_compra)
-    const num = isoToNumber(iso)
-    if (num > maxFechaNum) maxFechaNum = num
-  }
+function emitClientesReady() {
+  clientesReadySubs.forEach((cb) => cb())
+}
 
-  let maxISO = ""
-  if (maxFechaNum > 0) {
-    const s = String(maxFechaNum)
-    maxISO = `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`
-  }
+// ======================================================
+// LOGS DE PROGRESO DE ÓRDENES (desde detalleLoader)
+// ======================================================
 
-  // 2) Intentar traer incrementales desde la última fecha
+onOrdenesProgress((p) => {
+  const msg =
+    `[segmentadorData] ÓRDENES → ${p.phase}: ${p.message}` +
+    (p.total != null ? ` | total=${p.total}` : "") +
+    (p.elapsedMs != null ? ` | ${p.elapsedMs.toFixed(0)} ms` : "")
+
+  console.log(msg)
+})
+
+// ======================================================
+// CLIENTES BÁSICOS
+// ======================================================
+
+async function internalFetchClientesBasicos(): Promise<ClienteBase[]> {
+  console.time("[segmentadorData] Excel clientes")
+  const excel = await loadClientesMerged()
+  console.timeEnd("[segmentadorData] Excel clientes")
+
+  console.log("[segmentadorData] Excel CLIENTES (crudos):", excel.length)
+
+  const maxISO = maxIsoDate(excel as any[], "Fecha Creación")
+  let unidos = [...excel]
+
   if (maxISO) {
-    console.time("[segmentadorData] loadDetalleOrdenesDesde (incremental)")
-    const nuevos = await loadDetalleOrdenesDesde(maxISO)
-    console.timeEnd("[segmentadorData] loadDetalleOrdenesDesde (incremental)")
+    const delDia = excel.filter(
+      (c) => String(c["Fecha Creación"]).slice(0, 10) === maxISO
+    )
+    const lastId =
+      delDia.length > 0
+        ? Math.max(
+            ...delDia.map(
+              (c) => Number(normalizeId(c["Identificador Cliente"])) || 0
+            )
+          )
+        : 0
 
-    if (nuevos.length > 0) {
-      console.log(
-        `[segmentadorData] Incrementales de detalle recibidos: ${nuevos.length}`
-      )
-      detalle = mergeDetalleOrdenes(detalle, nuevos)
+    console.log(
+      `[segmentadorData] Incremental dual CLIENTES → fecha=${maxISO} | lastId=${lastId}`
+    )
+
+    console.time("[segmentadorData] Incremental clientes")
+
+    const nuevos =
+      lastId > 0
+        ? await fetchIncrementalesClientes(maxISO, lastId)
+        : await fetchIncrementalesClientesSoloFecha(maxISO)
+
+    console.timeEnd("[segmentadorData] Incremental clientes")
+    console.log(
+      "[segmentadorData] Incremental CLIENTES recibidos (endpoint):",
+      nuevos.length
+    )
+
+    const ids = new Set(
+      unidos.map((c) => normalizeId(c["Identificador Cliente"]))
+    )
+    let added = 0
+
+    for (const c of nuevos) {
+      const id = normalizeId(c["Identificador Cliente"])
+      if (id && !ids.has(id)) {
+        unidos.push(c)
+        ids.add(id)
+        added++
+      }
     }
+
+    console.log("[segmentadorData] Clientes incrementales agregados:", added)
   }
 
-  console.log("[segmentadorData] Órdenes detalle totales:", detalle.length)
+  clientesBasicos = unidos.map((c) => ({
+    ...c,
+    total_compras: 0,
+    fecha_primera_compra: null,
+  }))
 
-  // 3) Mapear OrdenDetalle → OrdenBase, descartando customer_sap_id nulos
-  const mapped: OrdenBase[] = detalle
-    .filter((r) => r.customer_sap_id) // descartamos null / vacío
-    .map((r) => {
-      const solicitante = normalizeId(r.customer_sap_id)
-      const fecha = normalizeISO(r.fecha_compra)
+  return clientesBasicos
+}
 
-      return {
-        "Solicitante": solicitante,
-        "Doc. Venta": String(r.sap_id ?? ""),
-        "Fecha Creación": fecha,
-        "Total Facturado": Number(r.venta_neta ?? 0),
-      }
-    })
-    .filter((o) => o["Solicitante"] && o["Fecha Creación"])
+export function fetchClientesBasicos(): Promise<ClienteBase[]> {
+  if (clientesBasicosPromise) return clientesBasicosPromise
+  clientesBasicosPromise = internalFetchClientesBasicos()
+  return clientesBasicosPromise
+}
 
+// ======================================================
+// ÓRDENES (Excel + incremental dual desde API)
+//   + limpieza:
+//     - sin Num Pedido Sap
+//     - sin ID SAP Cliente
+//     - sin Status = "canceled"
+//   + logs detallados
+// ======================================================
+
+async function internalFetchOrdenes(): Promise<OrdenBase[]> {
+  console.time("[segmentadorData] Excel órdenes")
+  const excel: any[] = await loadOrdenesMerged()
+  console.timeEnd("[segmentadorData] Excel órdenes")
+
+  // 1) LOG: total de filas extraídas desde Excel
   console.log(
-    "[segmentadorData] Órdenes mapeadas con solicitante válido:",
-    mapped.length
+    "[segmentadorData] ÓRDENES Excel → filas crudas:",
+    excel.length
   )
 
-  return mapped
+  // 🔥 Limpieza base:
+  // - eliminar filas sin Num Pedido Sap (Doc. Venta)
+  // - eliminar filas sin ID SAP Cliente (Solicitante)
+  // - eliminar filas con Status = "canceled"
+  const cleanedExcel = excel.filter((o) => {
+    const idSapCliente = normalizeId(o["Solicitante"] ?? "")
+    const numPedidoSap = normalizeId(o["Doc. Venta"] ?? "")
+    const status = String(o["Status"] ?? "").trim().toLowerCase()
+
+    if (status === "canceled") return false
+    return !!idSapCliente && !!numPedidoSap
+  })
+
+  // 2) LOG: cuántas órdenes quedaron después de la limpieza
+  console.log(
+    "[segmentadorData] ÓRDENES Excel → filas tras limpieza (ID SAP Cliente + Num Pedido Sap presentes, Status != canceled):",
+    cleanedExcel.length
+  )
+
+  let unidos: OrdenBase[] = cleanedExcel.map((o) => ({
+    // ID SAP Cliente
+    "Solicitante": normalizeId(o["Solicitante"] ?? ""),
+    // Num Pedido Sap
+    "Doc. Venta": String(o["Doc. Venta"] ?? ""),
+    "Fecha Creación": normalizeISO(
+      o["Fecha Creación"] ?? o["Fecha Compra"] ?? ""
+    ),
+    "Total Facturado": Number(o["Total Facturado"] ?? o["Total Neto"] ?? 0),
+  }))
+
+  const maxISO = maxIsoDate(unidos as any[], "Fecha Creación")
+
+  if (maxISO) {
+    const delDia = unidos.filter(
+      (o) => String(o["Fecha Creación"]).slice(0, 10) === maxISO
+    )
+
+    // lastSapId basado en Num Pedido Sap (Doc. Venta)
+    const lastSapId =
+      delDia.length > 0
+        ? Math.max(
+            ...delDia.map(
+              (o) => Number(normalizeId(o["Doc. Venta"])) || 0
+            )
+          )
+        : 0
+
+    console.log(
+      `[segmentadorData] Incremental dual ÓRDENES → fecha=${maxISO} | lastSapId=${lastSapId}`
+    )
+
+    console.time("[segmentadorData] Incremental órdenes")
+
+    const nuevosDetalle =
+      lastSapId > 0
+        ? await fetchIncrementalesOrdenesDesdeFechaYId(maxISO, lastSapId)
+        : await fetchIncrementalesOrdenes(maxISO)
+
+    console.timeEnd("[segmentadorData] Incremental órdenes")
+
+    // 3) LOG: cuántos registros llegaron desde el endpoint (sin mapear)
+    console.log(
+      "[segmentadorData] Incremental ÓRDENES (endpoint) → registros crudos:",
+      nuevosDetalle.length
+    )
+
+    // 🔥 Limpieza también en incrementales:
+    //   - eliminar órdenes sin sap_id (Num Pedido Sap)
+    //   - sin customer_sap_id (ID SAP Cliente)
+    //   - con status = "canceled"
+    const nuevos: OrdenBase[] = nuevosDetalle
+      .filter((r) => {
+        const hasCliente = !!normalizeId(r.customer_sap_id ?? "")
+        const hasOrden = Number(r.sap_id ?? 0) > 0
+        const status = String(r.status ?? "").trim().toLowerCase()
+        if (status === "canceled") return false
+        return hasCliente && hasOrden
+      })
+      .map((r) => ({
+        // ID SAP Cliente
+        "Solicitante": normalizeId(r.customer_sap_id ?? ""),
+        // Num Pedido Sap
+        "Doc. Venta": String(r.sap_id ?? ""),
+        "Fecha Creación": normalizeISO(r.fecha_compra),
+        "Total Facturado": Number(r.venta_neta ?? 0),
+      }))
+
+    // LOG extra: cuántos quedaron después de la limpieza del endpoint
+    console.log(
+      "[segmentadorData] Incremental ÓRDENES (endpoint) → registros tras limpieza (Status != canceled):",
+      nuevos.length
+    )
+
+    const existing = new Set(unidos.map((o) => String(o["Doc. Venta"])))
+    let added = 0
+
+    for (const o of nuevos) {
+      const key = String(o["Doc. Venta"])
+      if (key && !existing.has(key)) {
+        existing.add(key)
+        unidos.push(o)
+        added++
+      }
+    }
+
+    // LOG: cuántos se integraron finalmente a la base unificada
+    console.log(
+      "[segmentadorData] ÓRDENES incrementales agregadas a la base:",
+      added
+    )
+  }
+
+  console.log(
+    "[segmentadorData] ÓRDENES base final (Excel + endpoint, sin canceled):",
+    unidos.length
+  )
+
+  ordenesCache = unidos
+  return unidos
 }
 
 export function fetchOrdenesBase(): Promise<OrdenBase[]> {
-  if (ordenesCache) return Promise.resolve(ordenesCache)
   if (ordenesPromise) return ordenesPromise
-
-  ordenesPromise = internalFetchOrdenes().then((res) => {
-    ordenesCache = res
-    return res
-  })
+  ordenesPromise = internalFetchOrdenes()
   return ordenesPromise
 }
 
-
 // ======================================================
-// FETCH + PROCESAMIENTO DE CLIENTES
+// WORKER DE ENRIQUECIMIENTO
 // ======================================================
-async function internalFetchClientes(): Promise<ClienteBase[]> {
-  console.time("[segmentadorData] internalFetchClientes total")
 
-  // 1) CLIENTES BASE (Excel)
-  console.time("[segmentadorData] loadClientesMerged")
-  let baseClientes = await loadClientesMerged()
-  console.timeEnd("[segmentadorData] loadClientesMerged")
+async function enrichWithWorker(
+  clientes: ClienteBase[],
+  ordenes: OrdenBase[]
+): Promise<ClienteEnriquecido[]> {
+  console.time("[segmentadorData] Worker")
 
-  baseClientes = baseClientes.filter((c) => c["Identificador Cliente"])
-  console.log("[segmentadorData] Clientes base (Excel) sin métricas:", baseClientes.length)
-
-  // 1.b) CLIENTES INCREMENTALES (endpoint) → unión Excel + API
-  let clientesUnidos: ClienteBase[] = baseClientes
-
-  if (baseClientes.length > 0) {
-    let maxFechaNum = 0
-    for (const c of baseClientes) {
-      const iso = normalizeISO(c["Fecha Creación"])
-      const n = isoToNumber(iso)
-      if (n > maxFechaNum) maxFechaNum = n
-    }
-
-    let maxClienteISO = ""
-    if (maxFechaNum > 0) {
-      const s = String(maxFechaNum)
-      maxClienteISO = `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`
-    }
-
-    if (maxClienteISO) {
-      try {
-        console.time("[segmentadorData] fetchNewClientes (incremental)")
-        const nuevos = await fetchNewClientes(maxClienteISO)
-        console.timeEnd("[segmentadorData] fetchNewClientes (incremental)")
-
-        const baseIds = new Set(
-          baseClientes.map((c) => normalizeId(c["Identificador Cliente"]))
-        )
-
-        const nuevosFiltrados = nuevos.filter((c) => {
-          const idNorm = normalizeId(c["Identificador Cliente"])
-          return idNorm && !baseIds.has(idNorm)
-        })
-
-        if (nuevosFiltrados.length > 0) {
-          console.log(
-            `[segmentadorData] Clientes incrementales agregados: ${nuevosFiltrados.length}`
-          )
-          clientesUnidos = [...baseClientes, ...nuevosFiltrados]
-        }
-      } catch (e) {
-        console.warn("[segmentadorData] Error en fetchNewClientes:", e)
-      }
-    }
-  }
-
-  console.log(
-    "[segmentadorData] Clientes totales sin métricas (Excel + API):",
-    clientesUnidos.length
-  )
-
-  if (clientesUnidos.length === 0) {
-    console.timeEnd("[segmentadorData] internalFetchClientes total")
-    return []
-  }
-
-  // 2) ÓRDENES DETALLE (ya mapeadas a OrdenBase)
-  const ordenes = await fetchOrdenesBase()
-  console.log("[segmentadorData] Órdenes totales (mapeadas):", ordenes.length)
-
-  if (ordenes.length === 0) {
-    console.timeEnd("[segmentadorData] internalFetchClientes total")
-    return clientesUnidos
-  }
-
-  // ====================================================
-  // 3) IDENTIFICAR SOLICITANTES QUE COINCIDEN
-  // ====================================================
-  const clientIdSet = new Set(
-    clientesUnidos.map((c) => normalizeId(c["Identificador Cliente"]))
-  )
-
-  console.log(
-    "[segmentadorData] Ejemplo de IDs de clientes:",
-    [...clientIdSet].slice(0, 10)
-  )
-
-  console.time("[segmentadorData] filter ordenes relevantes")
-  const ordenesRelevantes = ordenes.filter((o) =>
-    clientIdSet.has(normalizeId(o["Solicitante"]))
-  )
-  console.timeEnd("[segmentadorData] filter ordenes relevantes")
-
-  console.log(
-    "[segmentadorData] Órdenes relevantes (solo clientes conocidos):",
-    ordenesRelevantes.length
-  )
-  console.log(
-    "[segmentadorData] Ejemplos solicitantes relevantes:",
-    ordenesRelevantes.slice(0, 10).map((o) => o["Solicitante"])
-  )
-
-  // ====================================================
-  // 4) PROCESAR EN WORKER (métrica por cliente)
-  // ====================================================
-  console.time("[segmentadorData] worker total")
   const worker = new ProcesadorWorker()
 
-  const enriched = await new Promise<ClienteBase[]>((resolve) => {
+  const enriched = await new Promise<ClienteEnriquecido[]>((resolve) => {
     worker.onmessage = (ev: MessageEvent) => {
       if (ev.data.type === "resultado") {
-        console.timeEnd("[segmentadorData] worker total")
-        resolve(ev.data.enriched as ClienteBase[])
+        console.timeEnd("[segmentadorData] Worker")
         worker.terminate()
+        resolve(ev.data.enriched as ClienteEnriquecido[])
       }
     }
 
     worker.postMessage({
       type: "procesar",
-      ordenes: ordenesRelevantes,
-      clientes: clientesUnidos,
+      clientes,
+      ordenes,
     })
   })
 
-  console.timeEnd("[segmentadorData] internalFetchClientes total")
   return enriched
 }
 
-export function fetchClientesBase(): Promise<ClienteBase[]> {
-  if (clientesCache) return Promise.resolve(clientesCache)
-  if (clientesPromise) return clientesPromise
-
-  clientesPromise = internalFetchClientes().then((res) => {
-    clientesCache = res
-    return res
-  })
-
-  return clientesPromise
-}
-
 // ======================================================
-// WARMUP
+// CLIENTES ENRIQUECIDOS (con bloqueo inteligente)
 // ======================================================
-export function warmupSegmentadorData() {
-  if (clientesCache) {
-    console.log("[segmentadorData] Cache de clientes ya caliente.")
-    return
+
+export async function fetchClientesBase(): Promise<ClienteEnriquecido[]> {
+  if (clientesEnriquecidos) return clientesEnriquecidos
+
+  const basicos = clientesBasicos ?? (await fetchClientesBasicos())
+  const ordenes = ordenesCache ?? (await fetchOrdenesBase())
+
+  if (!clientesEnriquecidosPromise) {
+    clientesEnriquecidosPromise = enrichWithWorker(basicos, ordenes).then(
+      (final) => {
+        clientesEnriquecidos = final
+        emitClientesReady()
+        return final
+      }
+    )
   }
 
-  console.log("[segmentadorData] Warm-up iniciado...")
-  fetchClientesBase()
-    .then(() => console.log("[segmentadorData] Warm-up completado."))
-    .catch((err) => console.error("[segmentadorData] Warm-up falló:", err))
+  return clientesEnriquecidosPromise
 }
+
+// ======================================================
+// WARM-UP
+// ======================================================
+
+let warmupPromise: Promise<void> | null = null
+
+export function warmupSegmentadorDataTurbo(): Promise<void> {
+  if (warmupPromise) return warmupPromise
+
+  warmupPromise = (async () => {
+    console.log("[segmentadorData] Warm-up TURBO iniciando…")
+
+    const pClientes = fetchClientesBasicos()
+    const pOrdenes = fetchOrdenesBase()
+
+    await Promise.all([pClientes, pOrdenes])
+
+    // Dispara el enriquecimiento en segundo plano
+    fetchClientesBase().catch(() => {})
+  })()
+
+  return warmupPromise
+}
+
+export const warmupSegmentadorData = warmupSegmentadorDataTurbo
+
+// == REEXPORTAR EVENTOS PARA ACTIVADOS ==
+export { onOrdenesProgress, onOrdenesReady } from "./detalleLoader"

@@ -57,7 +57,7 @@ const REG_HEADERS = [
   "Fecha Creación",
 ] as const
 
-type HeaderKey = typeof REG_HEADERS[number]
+type HeaderKey = (typeof REG_HEADERS)[number]
 
 // Proyección
 function project(row: Row, index: number): Row {
@@ -123,11 +123,11 @@ export default function Rsc() {
   async function loadBases() {
     const [dfc, dfo] = await Promise.all([
       fetchClientesBase(),
-      fetchOrdenesBase()
+      fetchOrdenesBase(),
     ])
     return {
-      clientes: dfc,
-      ordenesPorCliente: groupByCliente(dfo)
+      clientes: dfc as Row[],
+      ordenesPorCliente: groupByCliente(dfo as Row[]),
     }
   }
 
@@ -153,6 +153,8 @@ export default function Rsc() {
   // ============================
   // FILTRO 1: NUNCA COMPRARON
   // ============================
+  // Ahora se define explícitamente como:
+  //   total_compras === 0 (calculado en segmentadorData/procesamiento.worker)
 
   async function onNeverBought() {
     setLoading(true)
@@ -165,20 +167,19 @@ export default function Rsc() {
     setSearch("")
 
     try {
-      const { clientes, ordenesPorCliente } = await loadBases()
+      const { clientes } = await loadBases()
 
       const base: Row[] = []
       let seq = 0
 
       for (const c of clientes) {
-        const id = normalizeId(c["Identificador Cliente"])
-        const ords = id ? ordenesPorCliente[id] ?? [] : []
-        if (ords.length === 0)
-          base.push(project(c, seq++))
+        const total = Number((c as any).total_compras ?? 0)
+        if (!Number.isFinite(total) || total !== 0) continue
+        base.push(project(c, seq++))
       }
 
       const initial = base.length
-      const sinDummy = base.filter(r => !isDummyEmail(r["Email"]))
+      const sinDummy = base.filter((r) => !isDummyEmail(r["Email"]))
       const removed = initial - sinDummy.length
       const final = sinDummy.length
 
@@ -197,11 +198,13 @@ export default function Rsc() {
     if (mode === "never" && !loading && !hasFiltered && filtered.length === 0) {
       onNeverBought()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode])
 
   // ============================
   // FILTRO 2: NO COMPRAN HACE X DÍAS
-  // ============================
+  // (mantiene lógica original basada en órdenes)
+// ============================
 
   async function onFiltrarByDays() {
     setLoading(true)
@@ -234,12 +237,11 @@ export default function Rsc() {
 
         // segmentadorData usa "Fecha Creación"
         const lastDate = maxIsoDate(ords, "Fecha Creación")
-        if (lastDate && lastDate <= limiteISO)
-          base.push(project(c, seq++))
+        if (lastDate && lastDate <= limiteISO) base.push(project(c, seq++))
       }
 
       const initial = base.length
-      const sinDummy = base.filter(r => !isDummyEmail(r["Email"]))
+      const sinDummy = base.filter((r) => !isDummyEmail(r["Email"]))
       const removed = initial - sinDummy.length
 
       setRows(clientes)
@@ -253,6 +255,7 @@ export default function Rsc() {
 
   // ============================
   // FILTRO 3: NO COMPRAN EN RANGO
+  // (mantiene lógica original basada en órdenes)
   // ============================
 
   function validateRange() {
@@ -263,7 +266,10 @@ export default function Rsc() {
 
   async function onFiltrarByRange() {
     const err = validateRange()
-    if (err) { setError(err); return }
+    if (err) {
+      setError(err)
+      return
+    }
 
     setLoading(true)
     setError(null)
@@ -294,19 +300,18 @@ export default function Rsc() {
         }
 
         // Ver si compró dentro del rango
-        const comproEnRango = ords.some(o => {
+        const comproEnRango = ords.some((o) => {
           const iso = String(o["Fecha Creación"] ?? "").slice(0, 10)
           if (!iso) return false
           const x = Number(iso.replaceAll("-", ""))
           return x >= d0 && x <= d1
         })
 
-        if (!comproEnRango)
-          base.push(project(c, seq++))
+        if (!comproEnRango) base.push(project(c, seq++))
       }
 
       const initial = base.length
-      const sinDummy = base.filter(r => !isDummyEmail(r["Email"]))
+      const sinDummy = base.filter((r) => !isDummyEmail(r["Email"]))
       const removed = initial - sinDummy.length
 
       setRows(clientes)
@@ -360,8 +365,8 @@ export default function Rsc() {
   const visibleBase = useMemo(() => {
     const q = norm(search)
     if (!q) return filtered
-    return filtered.filter(row =>
-      Object.values(row).some(v => norm(v).includes(q))
+    return filtered.filter((row) =>
+      Object.values(row).some((v) => norm(v).includes(q))
     )
   }, [filtered, search])
 
@@ -395,35 +400,58 @@ export default function Rsc() {
   const pageSafe = Math.min(page, totalPages)
   const start = (pageSafe - 1) * PAGE_SIZE
   const end = Math.min(start + PAGE_SIZE, visible.length)
-  const pageRows = useMemo(() => visible.slice(start, end), [visible, start, end])
+  const pageRows = useMemo(
+    () => visible.slice(start, end),
+    [visible, start, end]
+  )
 
   // ============================
-  // UI PRINCIPAL
-  // ============================
+  // UI PRINCIPAL (similar a Activados)
+// ============================
 
   return (
     <div className="space-y-5">
-      <h1 className="text-xl font-semibold">RSC — Clientes sin compra reciente</h1>
+      <header className="space-y-1">
+        <h1 className="text-xl sm:text-2xl font-semibold">
+          RSC — Registrados sin compra
+        </h1>
+        <p className="text-sm text-gray-600">
+          Clientes registrados que nunca han comprado
+        </p>
+      </header>
 
       {/* Modo inicial */}
       {mode === "idle" && (
         <div className="grid gap-3 sm:grid-cols-3 max-w-3xl">
-
-          <button className="rounded-lg border p-4 bg-white hover:bg-blue-50"
-                  onClick={() => setMode("never")}>
+          <button
+            className="rounded-xl border p-4 bg-white hover:bg-blue-50 text-left transition"
+            onClick={() => setMode("never")}
+          >
             <div className="font-semibold">Nunca han comprado</div>
+            <p className="mt-1 text-xs text-gray-600">
+              Clientes registrados sin ninguna orden asociada.
+            </p>
           </button>
 
-          <button className="rounded-lg border p-4 bg-white hover:bg-blue-50"
-                  onClick={() => setMode("byDays")}>
+          <button
+            className="rounded-xl border p-4 bg-white hover:bg-blue-50 text-left transition"
+            onClick={() => setMode("byDays")}
+          >
             <div className="font-semibold">Sin compra últimos días</div>
+            <p className="mt-1 text-xs text-gray-600">
+              No registran compras en los últimos N días.
+            </p>
           </button>
 
-          <button className="rounded-lg border p-4 bg-white hover:bg-blue-50"
-                  onClick={() => setMode("byRange")}>
+          <button
+            className="rounded-xl border p-4 bg-white hover:bg-blue-50 text-left transition"
+            onClick={() => setMode("byRange")}
+          >
             <div className="font-semibold">Sin compra en rango</div>
+            <p className="mt-1 text-xs text-gray-600">
+              No tienen compras dentro de un rango de fechas.
+            </p>
           </button>
-
         </div>
       )}
 
@@ -435,14 +463,17 @@ export default function Rsc() {
               <button
                 onClick={onNeverBought}
                 disabled={loading}
-                className="px-3 py-2 rounded text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60">
+                className="px-3 py-2 rounded text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60"
+              >
                 Filtrar
               </button>
             )}
 
-            <button className="px-3 py-2 rounded border hover:bg-gray-50"
-                    onClick={resetToIdle}
-                    disabled={loading}>
+            <button
+              className="px-3 py-2 rounded border hover:bg-gray-50"
+              onClick={resetToIdle}
+              disabled={loading}
+            >
               « Volver
             </button>
           </div>
@@ -450,9 +481,7 @@ export default function Rsc() {
           {loading && <div>Cargando...</div>}
           {error && <div className="text-red-600 text-sm">{error}</div>}
 
-          {!loading && hasFiltered && stats && (
-            <Stats {...stats} />
-          )}
+          {!loading && hasFiltered && stats && <Stats {...stats} />}
 
           {!loading && hasFiltered && (
             <>
@@ -487,8 +516,7 @@ export default function Rsc() {
       {/* ========== SIN COMPRA X DÍAS ========== */}
       {mode === "byDays" && (
         <>
-          <div className="flex items-end gap-3">
-
+          <div className="flex flex-wrap items-end gap-3">
             <div className="flex flex-col">
               <label className="text-sm font-medium">Últimos días</label>
               <input
@@ -505,13 +533,16 @@ export default function Rsc() {
             <button
               onClick={onFiltrarByDays}
               disabled={loading}
-              className="px-3 py-2 rounded text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60">
+              className="px-3 py-2 rounded text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60"
+            >
               Filtrar
             </button>
 
-            <button className="px-3 py-2 rounded border hover:bg-gray-50"
-                    onClick={resetToIdle}
-                    disabled={loading}>
+            <button
+              className="px-3 py-2 rounded border hover:bg-gray-50"
+              onClick={resetToIdle}
+              disabled={loading}
+            >
               « Volver
             </button>
           </div>
@@ -553,7 +584,7 @@ export default function Rsc() {
       {/* ========== SIN COMPRA EN RANGO ========== */}
       {mode === "byRange" && (
         <>
-          <div className="flex items-end gap-3">
+          <div className="flex flex-wrap items-end gap-3">
             <div className="flex flex-col">
               <label className="text-sm font-medium">Desde</label>
               <input
@@ -579,13 +610,16 @@ export default function Rsc() {
             <button
               onClick={onFiltrarByRange}
               disabled={loading}
-              className="px-3 py-2 rounded text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60">
+              className="px-3 py-2 rounded text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60"
+            >
               Filtrar
             </button>
 
-            <button className="px-3 py-2 rounded border hover:bg-gray-50"
-                    onClick={resetToIdle}
-                    disabled={loading}>
+            <button
+              className="px-3 py-2 rounded border hover:bg-gray-50"
+              onClick={resetToIdle}
+              disabled={loading}
+            >
               « Volver
             </button>
           </div>
@@ -627,18 +661,24 @@ export default function Rsc() {
   )
 }
 
-
-
 // ============================================
 // COMPONENTES DE UI AUXILIARES
 // ============================================
 
-function Stats({ initial, removed, final }: { initial: number; removed: number; final: number }) {
+function Stats({
+  initial,
+  removed,
+  final,
+}: {
+  initial: number
+  removed: number
+  final: number
+}) {
   return (
     <div className="text-sm text-gray-600">
-      Base inicial: <b>{initial.toLocaleString()}</b> ·{" "}
-      Eliminados dummy: <b>{removed.toLocaleString()}</b> ·{" "}
-      Base final: <b>{final.toLocaleString()}</b>
+      Base inicial: <b>{initial.toLocaleString()}</b> · Eliminados dummy:{" "}
+      <b>{removed.toLocaleString()}</b> · Base final:{" "}
+      <b>{final.toLocaleString()}</b>
     </div>
   )
 }
@@ -666,7 +706,8 @@ function ToolbarExportSearch({
           Exportar Excel
         </button>
         <div>
-          Clientes: {total.toLocaleString()} · Resultados: {count.toLocaleString()}
+          Clientes: {total.toLocaleString()} · Resultados:{" "}
+          {count.toLocaleString()}
         </div>
       </div>
 
@@ -700,7 +741,6 @@ function Pagination({
 
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
-
       <button
         onClick={() => setPage(1)}
         disabled={page === 1}
@@ -764,7 +804,6 @@ function Tabla({
   sortDir: SortDir
   onToggleSort: (key: HeaderKey) => void
 }) {
-
   return (
     <div className="overflow-auto border rounded bg-white">
       <table className="min-w-full text-sm">
@@ -785,7 +824,8 @@ function Tabla({
                   className="px-3 py-2 text-left font-semibold border-b cursor-pointer select-none hover:bg-gray-100"
                   onClick={() => onToggleSort(h as HeaderKey)}
                 >
-                  {h}{arrow}
+                  {h}
+                  {arrow}
                 </th>
               )
             })}
@@ -794,10 +834,7 @@ function Tabla({
 
         <tbody>
           {rows.map((r, i) => (
-            <tr
-              key={i}
-              className={i % 2 ? "bg-gray-50" : "bg-white"}
-            >
+            <tr key={i} className={i % 2 ? "bg-gray-50" : "bg-white"}>
               {headers.map((h) => (
                 <td key={h} className="px-3 py-2 border-b align-top">
                   {String(r[h] ?? "")}
@@ -806,7 +843,6 @@ function Tabla({
             </tr>
           ))}
         </tbody>
-
       </table>
     </div>
   )

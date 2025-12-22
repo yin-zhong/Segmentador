@@ -1,7 +1,8 @@
 import { useEffect } from "react"
 import { NavLink, Outlet } from "react-router-dom"
-// Asegúrate de que la ruta de importación sea correcta según tu estructura de carpetas
-import { warmupSegmentadorData } from "../lib/segmentadorData"
+
+// 🔥 Import correcto para la versión TURBO
+import { warmupSegmentadorDataTurbo } from "../lib/segmentadorData"
 
 const linkBase =
   "inline-flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors"
@@ -9,21 +10,29 @@ const linkActive = "bg-[#99D80C] text-[#404040]"
 const linkInactive = "text-[#404040] hover:bg-gray-100"
 
 export default function Layout() {
-  
+
   // ===========================================================================
-  // WARM-UP: Iniciar cálculos pesados en segundo plano al montar la App
+  // WARM-UP TURBO: precarga datos en segundo plano al iniciar la aplicación
   // ===========================================================================
   useEffect(() => {
-    // Esto ejecutará fetchClientesBase() (y por ende fetchOrdenesBase()) 
-    // inmediatamente, guardando el resultado en caché para cuando 
-    // el usuario entre a "Activados".
-    warmupSegmentadorData()
+    /**
+     * Versión TURBO:
+     * - Carga clientes básicos inmediatamente (rápido)
+     * - Carga órdenes en paralelo (sin bloquear la UI)
+     * - Calcula clientes enriquecidos (worker) cuando todo esté listo
+     * 
+     * Esto permite que:
+     * - "Registros" cargue instantáneamente
+     * - "Activados", "RSC", "Churn", "RFM" ya tengan datos listos cuando entres
+     */
+    warmupSegmentadorDataTurbo()
   }, [])
 
   return (
     <div className="min-h-screen bg-gray-50">
       <header className="border-b bg-white">
         <div className="mx-auto max-w-6xl px-4 py-3 flex items-center">
+          
           {/* Marca (izquierda) */}
           <div className="flex items-center gap-2">
             <img
@@ -31,7 +40,9 @@ export default function Layout() {
               alt="Logo"
               className="h-8 w-8 object-contain"
             />
-            <div className="text-2xl font-bold tracking-tight">Martech</div>
+            <div className="text-2xl font-bold tracking-tight">
+              Martech
+            </div>
           </div>
 
           {/* Nav (derecha) */}
@@ -55,7 +66,6 @@ export default function Layout() {
               Registrados
             </NavLink>
 
-            {/* Nueva sección: Activados */}
             <NavLink
               to="/activados"
               className={({ isActive }) =>

@@ -1,8 +1,8 @@
-// procesamiento.worker.ts
+// ======================================================
+// procesamiento.worker.ts — Versión TURBO optimizada
+// ======================================================
 
-// =====================
-// TIPOS LOCALES
-// =====================
+// TIPOS ALINEADOS CON segmentadorData.ts
 export type OrdenBase = {
   "Solicitante": string
   "Doc. Venta": string
@@ -16,13 +16,23 @@ export type ClienteBase = {
   "Nombre": string
   "Email": string
   "Fecha Creación": string
-  total_compras?: number
-  fecha_primera_compra?: string | null
+  total_compras: number
+  fecha_primera_compra: string | null
 }
 
-// =====================
-// LÓGICA DEL WORKER
-// =====================
+// ======================================================
+// HELPERS RÁPIDOS
+// ======================================================
+
+// Normaliza ID eliminando ceros a la izquierda
+const normId = (v: string): string => v.replace(/^0+/, "")
+
+// Asegura formato YYYY-MM-DD
+const normDate = (d: string): string => d.slice(0, 10)
+
+// ======================================================
+// LÓGICA DEL WORKER — Súper optimizada
+// ======================================================
 
 self.onmessage = (event) => {
   const { type, ordenes, clientes } = event.data as {
@@ -31,37 +41,58 @@ self.onmessage = (event) => {
     clientes: ClienteBase[]
   }
 
-  if (type === "procesar") {
-    const mapa = new Map<string, { total: number; primera: string }>()
+  if (type !== "procesar") return
 
-    for (const o of ordenes) {
-      const id = String(o["Solicitante"]).replace(/^0+/, "")
-      const fecha = String(o["Fecha Creación"]).substring(0, 10)
-      if (!id || !fecha) continue
+  // ----------------------------------------------
+  // 1) Construir MAPA de órdenes por cliente
+  // ----------------------------------------------
 
-      const entry = mapa.get(id)
-      if (!entry) {
-        mapa.set(id, { total: 1, primera: fecha })
-      } else {
-        entry.total++
-        if (fecha < entry.primera) entry.primera = fecha
-      }
+  // Usamos un Map con objetos mutables para máxima velocidad
+  const mapa = new Map<string, { total: number; primera: string }>()
+
+  for (let i = 0; i < ordenes.length; i++) {
+    const o = ordenes[i]
+
+    const id = normId(o["Solicitante"] ?? "")
+    if (!id) continue
+
+    const fecha = normDate(o["Fecha Creación"] ?? "")
+    if (!fecha) continue
+
+    let entry = mapa.get(id)
+    if (!entry) {
+      mapa.set(id, { total: 1, primera: fecha })
+    } else {
+      entry.total++
+      // Mantener la fecha mínima (primera compra)
+      if (fecha < entry.primera) entry.primera = fecha
     }
-
-    const enriched: ClienteBase[] = clientes.map((c: ClienteBase) => {
-      const id = String(c["Identificador Cliente"]).replace(/^0+/, "")
-      const m = mapa.get(id)
-
-      return {
-        ...c,
-        total_compras: m?.total ?? 0,
-        fecha_primera_compra: m?.primera ?? null
-      }
-    })
-
-    self.postMessage({
-      type: "resultado",
-      enriched
-    })
   }
+
+  // ----------------------------------------------
+  // 2) Enriquecer clientes
+  // ----------------------------------------------
+
+  const enriched = new Array<ClienteBase>(clientes.length)
+
+  for (let i = 0; i < clientes.length; i++) {
+    const c = clientes[i]
+    const id = normId(c["Identificador Cliente"] ?? "")
+    const m = mapa.get(id)
+
+    enriched[i] = {
+      ...c,
+      total_compras: m?.total ?? 0,
+      fecha_primera_compra: m?.primera ?? null
+    }
+  }
+
+  // ----------------------------------------------
+  // 3) Responder al thread principal
+  // ----------------------------------------------
+
+  self.postMessage({
+    type: "resultado",
+    enriched
+  })
 }

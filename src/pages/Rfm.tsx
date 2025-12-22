@@ -2,7 +2,7 @@
 import { useMemo, useState, useEffect, useRef } from "react"
 import { exportRowsToXlsx } from "@/lib/xlsx"
 import { fetchClientesBase, fetchOrdenesBase } from "@/lib/segmentadorData"
-import { normalizeId, groupById, maxIsoDate, isoToIntCompact } from "@/lib/utils"
+import { groupById, maxIsoDate, isoToIntCompact } from "@/lib/utils"
 
 export type Row = Record<string, unknown>
 const PAGE_SIZE = 50
@@ -49,7 +49,7 @@ function projectBase(row: Row, headers: readonly string[]): Row {
 
 // Proyectar columnas visibles/exportables
 function projectFor(headers: readonly string[], rows: Row[]): Row[] {
-  return rows.map(r => {
+  return rows.map((r) => {
     const o: Row = {}
     for (const h of headers) o[h] = r[h] ?? ""
     return o
@@ -61,7 +61,10 @@ function sumMonetary(orders: Row[]): number {
   let s = 0
   for (const o of orders) {
     const v = o["Total Facturado"]
-    const n = typeof v === "number" ? v : Number(String(v ?? "").replace(/\./g, "").replace(",", "."))
+    const n =
+      typeof v === "number"
+        ? v
+        : Number(String(v ?? "").replace(/\./g, "").replace(",", "."))
     if (Number.isFinite(n)) s += n
   }
   return s
@@ -73,7 +76,11 @@ function daysSinceIso(iso?: string): number | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso)
   if (!m) return null
   const today = new Date()
-  const todayUTC = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())
+  const todayUTC = Date.UTC(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate()
+  )
   const d = new Date(iso + "T00:00:00Z")
   const dUTC = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
   return Math.max(0, Math.floor((todayUTC - dUTC) / 86400000))
@@ -84,13 +91,21 @@ function quantileScores(values: number[], invert = false): (x: number) => number
   if (values.length === 0) return () => 3
   const arr = [...values].filter(Number.isFinite).sort((a, b) => a - b)
   const q = (p: number) => arr[Math.floor((arr.length - 1) * p)]
-  const q20 = q(0.2), q40 = q(0.4), q60 = q(0.6), q80 = q(0.8)
+  const q20 = q(0.2),
+    q40 = q(0.4),
+    q60 = q(0.6),
+    q80 = q(0.8)
   return (x: number) => {
     let b =
-      x <= q20 ? 1 :
-      x <= q40 ? 2 :
-      x <= q60 ? 3 :
-      x <= q80 ? 4 : 5
+      x <= q20
+        ? 1
+        : x <= q40
+        ? 2
+        : x <= q60
+        ? 3
+        : x <= q80
+        ? 4
+        : 5
     return invert ? 6 - b : b
   }
 }
@@ -109,11 +124,11 @@ const TABLE_HEADERS = [...REGISTRO_HEADERS, ...RFM_HEADERS] as const
 const SORTABLE_HEADERS: ReadonlyArray<HeaderKey> = TABLE_HEADERS
 
 // Valor para ordenar
-function valueForSort(val: unknown, key: HeaderKey){
+function valueForSort(val: unknown, key: HeaderKey) {
   const sRaw = String(val ?? "")
 
   if (key === "Fecha Creación") {
-    const iso = sRaw.slice(0,10).replaceAll("-", "")
+    const iso = sRaw.slice(0, 10).replaceAll("-", "")
     const n = Number(iso)
     return Number.isFinite(n) ? n : -Infinity
   }
@@ -147,7 +162,11 @@ export default function Rfm() {
   const [hasCalc, setHasCalc] = useState(false)
   const [page, setPage] = useState(1)
 
-  const [stats, setStats] = useState<{ initial: number; removed: number; final: number } | null>(null)
+  const [stats, setStats] = useState<{
+    initial: number
+    removed: number
+    final: number
+  } | null>(null)
 
   const [useRange, setUseRange] = useState(false)
   const [desde, setDesde] = useState("")
@@ -159,12 +178,14 @@ export default function Rfm() {
 
   function validateRange(): string | null {
     if (!useRange) return null
-    if (!desde || !hasta) return "Debes seleccionar 'Desde' y 'Hasta'."
-    if (hasta < desde) return "El rango es inválido: 'Hasta' es anterior a 'Desde'."
+    if (!desde || !hasta)
+      return "Debes seleccionar 'Desde' y 'Hasta'."
+    if (hasta < desde)
+      return "El rango es inválido: 'Hasta' es anterior a 'Desde'."
     return null
   }
 
-  // ⭐ Reemplazo del antiguo getClientes/getOrdenes
+  // ⭐ Ahora usamos fetchClientesBase + fetchOrdenesBase
   async function loadBase() {
     const [dfc, dfo] = await Promise.all([
       fetchClientesBase(),
@@ -175,7 +196,10 @@ export default function Rfm() {
 
   async function onCalcularRFM() {
     const ve = validateRange()
-    if (ve) { setError(ve); return }
+    if (ve) {
+      setError(ve)
+      return
+    }
 
     setError(null)
     setLoading(true)
@@ -191,19 +215,26 @@ export default function Rfm() {
       // 1) Obtener bases unificadas
       const { dfc, dfo: allOrders } = await loadBase()
 
-      // 2) Rango opcional
-      let dfo = allOrders
+      // 2) Rango opcional sobre órdenes
+      let dfo: Row[] = allOrders as Row[]
+
       if (useRange) {
         const d0 = isoToIntCompact(desde)
         const d1 = isoToIntCompact(hasta)
-        dfo = dfo.filter(o => {
-          const x = isoToIntCompact(o["Fecha de Compra"])
-          return x !== null && d0 !== null && d1 !== null && x >= d0 && x <= d1
+        dfo = dfo.filter((o) => {
+          const x = isoToIntCompact(o["Fecha Creación"])
+          return (
+            x !== null &&
+            d0 !== null &&
+            d1 !== null &&
+            x >= d0 &&
+            x <= d1
+          )
         })
       }
 
-      // 3) Agrupación
-      const byClient = groupById(dfo, "Identificador Cliente")
+      // 3) Agrupación por cliente usando campo real "Solicitante"
+      const byClient = groupById(dfo, "Solicitante")
 
       const recVals: number[] = []
       const freqVals: number[] = []
@@ -217,11 +248,13 @@ export default function Rfm() {
       }
       const tmp: Tmp[] = []
 
-      for (const c of dfc) {
+      // Para cada cliente, calculamos R, F, M desde las órdenes
+      for (const c of dfc as Row[]) {
         const base = projectBase(c, REGISTRO_HEADERS as unknown as string[])
-        const id = normalizeId(base["Identificador Cliente"])
-        const ords = id ? (byClient[id] ?? []) : []
+        const id = String(base["Identificador Cliente"] ?? "").trim()
+        const ords = id ? byClient[id] ?? [] : []
 
+        // Sin compras en el horizonte → "Sin compras"
         if (ords.length === 0) {
           tmp.push({
             ...base,
@@ -236,7 +269,7 @@ export default function Rfm() {
           continue
         }
 
-        const lastIso = maxIsoDate(ords, "Fecha de Compra")
+        const lastIso = maxIsoDate(ords, "Fecha Creación")
         const rec = lastIso ? daysSinceIso(lastIso) : null
         const freq = ords.length
         const mon = sumMonetary(ords)
@@ -258,12 +291,12 @@ export default function Rfm() {
       }
 
       // 4) Scores de compradores
-      const scoreR = quantileScores(recVals, true)
+      const scoreR = quantileScores(recVals, true) // invertimos recency
       const scoreF = quantileScores(freqVals)
       const scoreM = quantileScores(monVals)
 
       // 5) Construcción final
-      const out: Row[] = tmp.map(r => {
+      const out: Row[] = tmp.map((r) => {
         if (!r.__isBuyer) {
           return {
             ...r,
@@ -274,16 +307,20 @@ export default function Rfm() {
             "RFM_Segment": "Sin compras",
           }
         }
+
         const rS = r.__rec != null ? scoreR(r.__rec) : 1
         const fS = scoreF(r.__freq)
         const mS = scoreM(r.__mon)
         const score = `${rS}${fS}${mS}`
 
         const seg =
-          (rS >= 4 && fS >= 4 && mS >= 4) ? "Campeones" :
-          (rS >= 4 && fS >= 3) ? "Leales" :
-          (rS <= 2 && fS <= 2 && mS <= 2) ? "Riesgo" :
-          "Regular"
+          rS >= 4 && fS >= 4 && mS >= 4
+            ? "Campeones"
+            : rS >= 4 && fS >= 3
+            ? "Leales"
+            : rS <= 2 && fS <= 2 && mS <= 2
+            ? "Riesgo"
+            : "Regular"
 
         return {
           ...r,
@@ -296,7 +333,7 @@ export default function Rfm() {
       })
 
       const initial = out.length
-      const withoutDummy = out.filter(r => !isDummyEmail(r["Email"]))
+      const withoutDummy = out.filter((r) => !isDummyEmail(r["Email"]))
       const removed = initial - withoutDummy.length
       const final = withoutDummy.length
 
@@ -316,8 +353,8 @@ export default function Rfm() {
   const searched = useMemo(() => {
     const q = norm(search)
     if (!q) return rfmRows
-    return rfmRows.filter(r =>
-      Object.values(r).some(v => norm(v).includes(q))
+    return rfmRows.filter((r) =>
+      Object.values(r).some((v) => norm(v).includes(q))
     )
   }, [rfmRows, search])
 
@@ -353,17 +390,28 @@ export default function Rfm() {
     [visible, startIndex, endIndex]
   )
 
-  function toggleSort(key: HeaderKey){
+  function toggleSort(key: HeaderKey) {
     setPage(1)
-    if (sortKey !== key) { setSortKey(key); setSortDir("desc"); return }
-    if (sortDir === "desc") { setSortDir("asc"); return }
-    if (sortDir === "asc")  { setSortKey(null); setSortDir(null); return }
+    if (sortKey !== key) {
+      setSortKey(key)
+      setSortDir("desc")
+      return
+    }
+    if (sortDir === "desc") {
+      setSortDir("asc")
+      return
+    }
+    if (sortDir === "asc") {
+      setSortKey(null)
+      setSortDir(null)
+      return
+    }
     setSortDir("desc")
   }
 
   function makeExportFilename() {
     const base = useRange ? `rfm_${desde}_a_${hasta}` : "rfm_historico"
-    const stamp = new Date().toISOString().slice(0,19).replace(/[:T]/g,"-")
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")
     return `${base}_${stamp}.xlsx`
   }
 
@@ -417,14 +465,16 @@ export default function Rfm() {
         </div>
       </div>
 
-      {loading && <div className="text-sm text-gray-700">Cargando datos...</div>}
+      {loading && (
+        <div className="text-sm text-gray-700">Cargando datos...</div>
+      )}
       {error && <div className="text-sm text-red-600">{error}</div>}
 
       {!loading && hasCalc && stats && (
         <div className="text-sm text-gray-600">
-          Base inicial: <b>{stats.initial.toLocaleString()}</b> ·{" "}
-          Eliminados dummy: <b>{stats.removed.toLocaleString()}</b> ·{" "}
-          Base final: <b>{stats.final.toLocaleString()}</b>
+          Base inicial: <b>{stats.initial.toLocaleString()}</b> · Eliminados
+          dummy: <b>{stats.removed.toLocaleString()}</b> · Base final:{" "}
+          <b>{stats.final.toLocaleString()}</b>
         </div>
       )}
 
@@ -448,8 +498,8 @@ export default function Rfm() {
             page={pageSafe}
             totalPages={totalPages}
             goFirst={() => setPage(1)}
-            goPrev={() => setPage(p => Math.max(1, p-1))}
-            goNext={() => setPage(p => Math.min(totalPages, p+1))}
+            goPrev={() => setPage((p) => Math.max(1, p - 1))}
+            goNext={() => setPage((p) => Math.min(totalPages, p + 1))}
             goLast={() => setPage(totalPages)}
             onJump={(v) => {
               if (!Number.isFinite(v)) return
@@ -472,8 +522,12 @@ export default function Rfm() {
 }
 
 function ToolbarExportSearch({
-  total, count, onExport, search, setSearch
-}:{
+  total,
+  count,
+  onExport,
+  search,
+  setSearch,
+}: {
   total: number
   count: number
   onExport: () => void
@@ -489,7 +543,10 @@ function ToolbarExportSearch({
         >
           Exportar Excel
         </button>
-        <div>Filas calculadas: {total.toLocaleString()} · Visibles: {count.toLocaleString()}</div>
+        <div>
+          Filas calculadas: {total.toLocaleString()} · Visibles:{" "}
+          {count.toLocaleString()}
+        </div>
       </div>
 
       <div className="w-full sm:w-auto sm:min-w-[260px]">
@@ -510,30 +567,60 @@ function SegmentHierarchy() {
     <div className="rounded-lg border bg-white p-4 text-sm text-gray-700 space-y-2">
       <div className="font-semibold">Jerarquía de segmentación RFM</div>
       <ul className="list-disc pl-5 space-y-1">
-        <li><b>Campeones</b>: reciente, frecuente y con alto gasto.</li>
-        <li><b>Leales</b>: buena frecuencia/valor, quizás no tan recientes.</li>
-        <li><b>Regular</b>: término medio en alguna dimensión.</li>
-        <li><b>Riesgo</b>: poca recencia, baja frecuencia y bajo gasto.</li>
-        <li><b>Sin compras</b>: registrados sin historial.</li>
+        <li>
+          <b>Campeones</b>: reciente, frecuente y con alto gasto.
+        </li>
+        <li>
+          <b>Leales</b>: buena frecuencia/valor, quizás no tan recientes.
+        </li>
+        <li>
+          <b>Regular</b>: término medio en alguna dimensión.
+        </li>
+        <li>
+          <b>Riesgo</b>: poca recencia, baja frecuencia y bajo gasto.
+        </li>
+        <li>
+          <b>Sin compras</b>: registrados sin historial en el horizonte usado.
+        </li>
       </ul>
     </div>
   )
 }
 
 function Pagination({
-  page, totalPages, goFirst, goPrev, goNext, goLast, onJump
-}:{
-  page: number; totalPages: number;
-  goFirst: () => void; goPrev: () => void; goNext: () => void; goLast: () => void;
-  onJump: (n: number) => void;
+  page,
+  totalPages,
+  goFirst,
+  goPrev,
+  goNext,
+  goLast,
+  onJump,
+}: {
+  page: number
+  totalPages: number
+  goFirst: () => void
+  goPrev: () => void
+  goNext: () => void
+  goLast: () => void
+  onJump: (n: number) => void
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
-      <button onClick={goFirst} disabled={page===1}
-        className="px-2 py-1 border rounded disabled:opacity-50">«</button>
+      <button
+        onClick={goFirst}
+        disabled={page === 1}
+        className="px-2 py-1 border rounded disabled:opacity-50"
+      >
+        «
+      </button>
 
-      <button onClick={goPrev} disabled={page===1}
-        className="px-2 py-1 border rounded disabled:opacity-50">Anterior</button>
+      <button
+        onClick={goPrev}
+        disabled={page === 1}
+        className="px-2 py-1 border rounded disabled:opacity-50"
+      >
+        Anterior
+      </button>
 
       <span>Página</span>
 
@@ -543,16 +630,26 @@ function Pagination({
         value={page}
         min={1}
         max={totalPages}
-        onChange={(e)=>onJump(Number(e.target.value))}
+        onChange={(e) => onJump(Number(e.target.value))}
       />
 
       <span>de {totalPages}</span>
 
-      <button onClick={goNext} disabled={page===totalPages}
-        className="px-2 py-1 border rounded disabled:opacity-50">Siguiente</button>
+      <button
+        onClick={goNext}
+        disabled={page === totalPages}
+        className="px-2 py-1 border rounded disabled:opacity-50"
+      >
+        Siguiente
+      </button>
 
-      <button onClick={goLast} disabled={page===totalPages}
-        className="px-2 py-1 border rounded disabled:opacity-50">»</button>
+      <button
+        onClick={goLast}
+        disabled={page === totalPages}
+        className="px-2 py-1 border rounded disabled:opacity-50"
+      >
+        »
+      </button>
 
       <span className="ml-2 text-gray-500">(50 por página)</span>
     </div>
@@ -560,7 +657,11 @@ function Pagination({
 }
 
 function Tabla({
-  headers, rows, sortKey, sortDir, onToggleSort
+  headers,
+  rows,
+  sortKey,
+  sortDir,
+  onToggleSort,
 }: {
   headers: string[]
   rows: Row[]
@@ -605,8 +706,11 @@ function Tabla({
               {headers.map((h) => {
                 const active = sortKey === (h as HeaderKey)
                 const arrow =
-                  active && sortDir === "desc" ? " ▼" :
-                  active && sortDir === "asc" ? " ▲" : ""
+                  active && sortDir === "desc"
+                    ? " ▼"
+                    : active && sortDir === "asc"
+                    ? " ▲"
+                    : ""
 
                 const sortable = SORTABLE_HEADERS.includes(h as HeaderKey)
 
@@ -619,7 +723,8 @@ function Tabla({
                     }
                     onClick={() => sortable && onToggleSort(h as HeaderKey)}
                   >
-                    {h}{arrow}
+                    {h}
+                    {arrow}
                   </th>
                 )
               })}
@@ -630,7 +735,10 @@ function Tabla({
             {rows.map((r, i) => (
               <tr key={i} className={i % 2 ? "bg-gray-50" : "bg-white"}>
                 {headers.map((h) => (
-                  <td key={h} className="px-3 py-2 border-b whitespace-nowrap">
+                  <td
+                    key={h}
+                    className="px-3 py-2 border-b whitespace-nowrap"
+                  >
                     {String(r[h] ?? "")}
                   </td>
                 ))}
