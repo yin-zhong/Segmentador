@@ -203,6 +203,7 @@ export default function Registros() {
     if (mode === "all" && !loading && !hasFiltered) {
       onAllRegistered()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode])
 
   // ============================================================
@@ -298,6 +299,8 @@ export default function Registros() {
     setPage(1)
     setSortKey(null)
     setSortDir(null)
+    setError(null)
+    setSearch("")
   }
 
   function makeExportFilename() {
@@ -319,31 +322,30 @@ export default function Registros() {
   // ============================================================
   return (
     <div className="space-y-5">
-      <h1 className="text-xl font-semibold">Registrados — Base de clientes</h1>
+      <h1 className="text-xl font-semibold text-gray-800">
+        Registrados — Base de clientes
+      </h1>
 
       {/* ---------------- MODO INICIAL ---------------- */}
       {mode === "idle" && (
-        <div className="grid gap-3 sm:grid-cols-3 max-w-3xl">
-          <button
+        <div className="grid gap-4 sm:grid-cols-3 max-w-4xl mt-8">
+          <MenuButton
+            titulo="Históricos"
+            desc="Lista completa de los clientes registrados"
             onClick={() => setMode("all")}
-            className="rounded-lg border p-4 bg-white hover:bg-blue-50"
-          >
-            <div className="font-semibold">Todos los registrados</div>
-          </button>
+          />
 
-          <button
+          <MenuButton
+            titulo="Últimos Días"
+            desc="Clientes cuyo registro fue creado en los últimos días definidos"
             onClick={() => setMode("byDays")}
-            className="rounded-lg border p-4 bg-white hover:bg-blue-50"
-          >
-            <div className="font-semibold">Registrados por últimos días</div>
-          </button>
+          />
 
-          <button
+          <MenuButton
+            titulo="Por Rango"
+            desc="Clientes cuya fecha de registro se encuentra entre dos fechas específicas"
             onClick={() => setMode("byRange")}
-            className="rounded-lg border p-4 bg-white hover:bg-blue-50"
-          >
-            <div className="font-semibold">Registrados por rango</div>
-          </button>
+          />
         </div>
       )}
 
@@ -410,14 +412,11 @@ export default function Registros() {
                     setSortDir("desc")
                     return
                   }
-                  if (sortDir === "desc") {
-                    setSortDir("asc")
-                  } else if (sortDir === "asc") {
+                  if (sortDir === "desc") setSortDir("asc")
+                  else if (sortDir === "asc") {
                     setSortKey(null)
                     setSortDir(null)
-                  } else {
-                    setSortDir("desc")
-                  }
+                  } else setSortDir("desc")
                 }}
               />
             </>
@@ -576,9 +575,8 @@ export default function Registros() {
                 goNext={() => setPage((p) => Math.min(totalPages, p + 1))}
                 goLast={() => setPage(totalPages)}
                 onJump={(v) => {
-                  if (Number.isFinite(v)) {
+                  if (Number.isFinite(v))
                     setPage(Math.max(1, Math.min(totalPages, Math.floor(v))))
-                  }
                 }}
               />
 
@@ -611,6 +609,48 @@ export default function Registros() {
 // ============================================================
 // COMPONENTES AUXILIARES
 // ============================================================
+
+function MenuButton({
+  titulo,
+  desc,
+  onClick,
+}: {
+  titulo: string
+  desc: string
+  onClick: () => void
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className="
+        group w-full h-[190px] rounded-xl border bg-white
+        px-6 py-6
+        transition-all
+        hover:border-[#99D80C] hover:ring-1 hover:ring-[#99D80C] hover:shadow-sm
+        focus:outline-none focus-visible:ring-2 focus-visible:ring-[#99D80C]
+      "
+    >
+      <div className="h-full grid grid-rows-2 text-center">
+        {/* Mitad superior: título */}
+        <div className="flex items-center justify-center">
+          <span className="text-xl font-semibold text-gray-900">
+            {titulo}
+          </span>
+        </div>
+
+        {/* Mitad inferior: descripción (parte desde la mitad) */}
+        <div className="flex items-start justify-center pt-1">
+          <span className="text-sm text-gray-500 leading-snug px-10">
+            {desc}
+          </span>
+        </div>
+      </div>
+    </button>
+  )
+}
+
+
+
 function Stats({ initial, removed, final }: { initial: number; removed: number; final: number }) {
   return (
     <div className="text-sm text-gray-600">
@@ -679,8 +719,20 @@ function Pagination({
 }) {
   return (
     <div className="flex items-center gap-2 text-sm">
-      <button onClick={goFirst} disabled={page === 1} className="px-2 py-1 border rounded disabled:opacity-50">«</button>
-      <button onClick={goPrev} disabled={page === 1} className="px-2 py-1 border rounded disabled:opacity-50">Anterior</button>
+      <button
+        onClick={goFirst}
+        disabled={page === 1}
+        className="px-2 py-1 border rounded disabled:opacity-50"
+      >
+        «
+      </button>
+      <button
+        onClick={goPrev}
+        disabled={page === 1}
+        className="px-2 py-1 border rounded disabled:opacity-50"
+      >
+        Anterior
+      </button>
 
       Página
       <input
